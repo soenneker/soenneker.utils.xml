@@ -43,6 +43,6 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Soenneker.Utils.MemoryStream" Version="11.0.1652" />
+        <PackageReference Include="Soenneker.Utils.MemoryStream" Version="11.0.1656" />
     </ItemGroup>
 </Project>
