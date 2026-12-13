@@ -27,6 +27,10 @@ namespace Soenneker.Utils.Xml;
 /// </summary>
 public static class XmlUtil
 {
+    private static readonly XmlReaderSettings _readerSettings = new() { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+    private static readonly XmlReaderSettings _closingReaderSettings = new() { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, CloseInput = true };
+    private static readonly XName _xsiNil = XName.Get("nil", _xsiNs);
+    private static readonly XName _nil = "nil";
     private static readonly XmlSerializerNamespaces _emptyNamespaces = CreateEmptyNamespaces();
     private static readonly SearchValues<char> _truthyNilChars = SearchValues.Create("1Tt");
 
@@ -37,6 +41,12 @@ public static class XmlUtil
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static XmlSerializer GetSerializer<T>()
         => SerializerCache<T>.Get();
+
+    [RequiresUnreferencedCode("XmlSerializer reflects over serialized members.")]
+    [RequiresDynamicCode("XmlSerializer requires runtime code generation.")]
+    private static Action<XmlWriter, T> GetWriter<T>(bool removeNamespaces) => removeNamespaces
+        ? static (writer, value) => GetSerializer<T>().Serialize(writer, value, _emptyNamespaces)
+        : static (writer, value) => GetSerializer<T>().Serialize(writer, value, null);
 
     private static XmlSerializerNamespaces CreateEmptyNamespaces()
     {
@@ -55,7 +65,7 @@ public static class XmlUtil
     [Pure]
     public static string? Serialize<T>(T? obj, Encoding? encoding = null, bool removeNamespaces = true,
         bool removeXsiNilElements = true, IMemoryStreamUtil? memoryStreamUtil = null)
-        => SerializeWithWriter(obj, (writer, value) => GetSerializer<T>().Serialize(writer, value, removeNamespaces ? _emptyNamespaces : null),
+        => SerializeWithWriter(obj, GetWriter<T>(removeNamespaces),
             encoding, removeXsiNilElements, memoryStreamUtil);
 
     /// <summary>Serializes an object to a stream using XmlSerializer. A null object is a no-op.</summary>
@@ -63,7 +73,7 @@ public static class XmlUtil
     [RequiresDynamicCode("XmlSerializer requires runtime code generation. Use SerializeWithWriter or DeserializeWithReader for Native AOT.")]
     public static void Serialize<T>(T? obj, Stream destination, Encoding? encoding = null, bool removeNamespaces = true,
         bool removeXsiNilElements = true, bool leaveOpen = false, IMemoryStreamUtil? memoryStreamUtil = null)
-        => SerializeWithWriter(obj, destination, (writer, value) => GetSerializer<T>().Serialize(writer, value, removeNamespaces ? _emptyNamespaces : null),
+        => SerializeWithWriter(obj, destination, GetWriter<T>(removeNamespaces),
             encoding, removeXsiNilElements, leaveOpen, memoryStreamUtil);
 
     /// <summary>Deserializes XML using XmlSerializer. Null or empty input returns default.</summary>
@@ -100,32 +110,9 @@ public static class XmlUtil
 
         encoding ??= Encoding.UTF8;
 
-        // Fastest: direct serialize to MemoryStream, then decode.
-        if (!removeXsiNilElements)
-        {
-            if (memoryStreamUtil is null)
-            {
-                using var ms = new System.IO.MemoryStream(capacity: 1024);
-                SerializeWithWriter(obj, ms, writeXml, encoding, removeXsiNilElements: false, leaveOpen: true, memoryStreamUtil: null);
-                return GetString(ms, encoding);
-            }
-
-            using var pooled = memoryStreamUtil.GetSync();
-            SerializeWithWriter(obj, pooled, writeXml, encoding, removeXsiNilElements: false, leaveOpen: true, memoryStreamUtil);
-            return GetString(pooled, encoding);
-        }
-
-        // The stream overload already performs the filter pass; decode its result directly.
-        if (memoryStreamUtil is null)
-        {
-            using var temp = new System.IO.MemoryStream(capacity: 1024);
-            SerializeWithWriter(obj, temp, writeXml, encoding, removeXsiNilElements: true, leaveOpen: true, memoryStreamUtil: null);
-            return GetString(temp, encoding);
-        }
-
-        using var pooledTemp = memoryStreamUtil.GetSync();
-        SerializeWithWriter(obj, pooledTemp, writeXml, encoding, removeXsiNilElements: true, leaveOpen: true, memoryStreamUtil);
-        return GetString(pooledTemp, encoding);
+        using System.IO.MemoryStream output = memoryStreamUtil?.GetSync() ?? new System.IO.MemoryStream();
+        SerializeWithWriter(obj, output, writeXml, encoding, removeXsiNilElements, leaveOpen: true, memoryStreamUtil);
+        return GetString(output, encoding);
     }
 
     /// <summary>
@@ -162,7 +149,7 @@ public static class XmlUtil
         // Filter path: requires temp buffer.
         if (memoryStreamUtil is null)
         {
-            using var temp = new System.IO.MemoryStream(capacity: 1024);
+            using var temp = new System.IO.MemoryStream();
             WriteSerialized(obj, temp, encoding, writeXml, leaveOpen: true);
             if (temp.CanSeek) temp.Position = 0;
             FilterXsiNilElements(temp, destination, encoding, leaveOpenDestination: leaveOpen);
@@ -193,14 +180,8 @@ public static class XmlUtil
         if (str.Length > 0 && str[0] == '\uFEFF')
             str = str.TrimStart('\uFEFF');
 
-        var settings = new XmlReaderSettings
-        {
-            DtdProcessing = DtdProcessing.Prohibit,
-            XmlResolver = null
-        };
-
         using var sr = new StringReader(str);
-        using var xr = XmlReader.Create(sr, settings);
+        using var xr = XmlReader.Create(sr, _readerSettings);
 
         return readXml(xr);
     }
@@ -223,14 +204,7 @@ public static class XmlUtil
         if (source.CanSeek && source.Length - source.Position == 0)
             return default;
 
-        var settings = new XmlReaderSettings
-        {
-            CloseInput = !leaveOpen,
-            DtdProcessing = DtdProcessing.Prohibit,
-            XmlResolver = null
-        };
-
-        using var reader = XmlReader.Create(source, settings);
+        using var reader = XmlReader.Create(source, leaveOpen ? _readerSettings : _closingReaderSettings);
         return readXml(reader);
     }
 
@@ -269,21 +243,11 @@ public static class XmlUtil
         try
         {
             // Secure-ish reader settings for Load (even though input is typically our own serializer output).
-            var readerSettings = new XmlReaderSettings
-            {
-                CloseInput = false,
-                DtdProcessing = DtdProcessing.Prohibit,
-                XmlResolver = null,
-                IgnoreWhitespace = false,
-                IgnoreComments = false,
-                IgnoreProcessingInstructions = false
-            };
-
             XDocument doc;
 
             try
             {
-                using var xr = XmlReader.Create(input, readerSettings);
+                using var xr = XmlReader.Create(input, _readerSettings);
                 doc = XDocument.Load(xr, LoadOptions.PreserveWhitespace);
             }
             catch (Exception e) when (e is XmlException or InvalidOperationException)
@@ -338,18 +302,16 @@ public static class XmlUtil
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void RemoveXsiNilElementsInPlace(XDocument doc)
     {
-        XName xsiNil = XName.Get("nil", _xsiNs);
-        XName nil = "nil";
 
         List<XElement>? remove = null;
 
         foreach (XElement element in doc.Descendants())
         {
             // Primary: xsi:nil
-            XAttribute? attr = element.Attribute(xsiNil);
+            XAttribute? attr = element.Attribute(_xsiNil);
 
             // Some payloads may have "nil" without namespace; keep fallback for resilience.
-            attr ??= element.Attribute(nil);
+            attr ??= element.Attribute(_nil);
 
             if (attr is null)
                 continue;
