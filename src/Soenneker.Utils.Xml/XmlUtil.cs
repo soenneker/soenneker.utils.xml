@@ -299,35 +299,54 @@ public static class XmlUtil
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void RemoveXsiNilElementsInPlace(XDocument doc)
     {
-
-        List<XElement>? remove = null;
-
+        XElement? first = null;
+        HashSet<XElement>? parents = null;
         foreach (XElement element in doc.Descendants())
         {
-            // Primary: xsi:nil
-            XAttribute? attr = element.Attribute(_xsiNil);
-
-            // Some payloads may have "nil" without namespace; keep fallback for resilience.
-            attr ??= element.Attribute(_nil);
-
-            if (attr is null)
+            if (!IsNil(element))
                 continue;
 
-            if (IsTruthyNil(attr.Value))
+            if (element.Parent is not { } parent)
             {
-                remove ??= new List<XElement>(8);
-                remove.Add(element);
+                element.Remove();
+                return;
             }
+
+            if (first is null)
+                first = element;
+            else
+                (parents ??= [first.Parent!]).Add(parent);
         }
 
-        if (remove is null)
+        if (parents is null)
+        {
+            first?.Remove();
             return;
+        }
 
-        for (int i = 0; i < remove.Count; i++)
-            remove[i].Remove();
+        // XContainer uses a singly linked list. Removing arbitrary siblings repeatedly
+        // rescans the preceding nodes. Take from the head and append survivors once.
+        foreach (XElement parent in parents)
+        {
+            XNode? last = parent.LastNode;
+            while (parent.FirstNode is { } node)
+            {
+                node.Remove();
+                if (node is not XElement child || !IsNil(child))
+                    parent.Add(node);
+
+                if (ReferenceEquals(node, last))
+                    break;
+            }
+        }
+    }
+
+    private static bool IsNil(XElement element)
+    {
+        XAttribute? attr = element.Attribute(_xsiNil) ?? element.Attribute(_nil);
+        return attr is not null && IsTruthyNil(attr.Value);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
