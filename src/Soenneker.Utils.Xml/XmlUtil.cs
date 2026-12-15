@@ -1,4 +1,3 @@
-using Soenneker.Extensions.String;
 using Soenneker.Utils.MemoryStream.Abstract;
 using System;
 using System.Buffers;
@@ -173,7 +172,7 @@ public static class XmlUtil
     {
         ArgumentNullException.ThrowIfNull(readXml);
 
-        if (str.IsNullOrEmpty())
+        if (string.IsNullOrEmpty(str))
             return default;
 
         // Trim UTF-8 BOM if present
