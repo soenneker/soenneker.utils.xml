@@ -28,6 +28,9 @@ public static class XmlUtil
 {
     private static readonly XmlReaderSettings _readerSettings = new() { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
     private static readonly XmlReaderSettings _closingReaderSettings = new() { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, CloseInput = true };
+    private static readonly XmlWriterSettings _utf8Writer = CreateWriterSettings(Encoding.UTF8, leaveOpen: true);
+    private static readonly XmlWriterSettings _closingUtf8Writer = CreateWriterSettings(Encoding.UTF8, leaveOpen: false);
+    private static readonly XmlWriterSettings _utf8FilterWriter = CreateFilterSettings(Encoding.UTF8);
     private static readonly XName _xsiNil = XName.Get("nil", _xsiNs);
     private static readonly XName _nil = "nil";
     private static readonly XmlSerializerNamespaces _emptyNamespaces = CreateEmptyNamespaces();
@@ -207,6 +210,19 @@ public static class XmlUtil
         return readXml(reader);
     }
 
+    private static XmlWriterSettings CreateWriterSettings(Encoding encoding, bool leaveOpen) => new()
+    {
+        Encoding = encoding,
+        CloseOutput = !leaveOpen,
+        NamespaceHandling = NamespaceHandling.OmitDuplicates
+    };
+
+    private static XmlWriterSettings CreateFilterSettings(Encoding encoding) => new()
+    {
+        Encoding = encoding,
+        ConformanceLevel = ConformanceLevel.Auto
+    };
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void WriteSerialized<T>(
         T obj,
@@ -215,14 +231,9 @@ public static class XmlUtil
         Action<XmlWriter, T> writeXml,
         bool leaveOpen)
     {
-        var settings = new XmlWriterSettings
-        {
-            Encoding = encoding,
-            OmitXmlDeclaration = false,
-            Indent = false,
-            CloseOutput = !leaveOpen,
-            NamespaceHandling = NamespaceHandling.OmitDuplicates
-        };
+        XmlWriterSettings settings = ReferenceEquals(encoding, Encoding.UTF8)
+            ? (leaveOpen ? _utf8Writer : _closingUtf8Writer)
+            : CreateWriterSettings(encoding, leaveOpen);
 
         using var xw = XmlWriter.Create(destination, settings);
         writeXml(xw, obj);
@@ -261,16 +272,9 @@ public static class XmlUtil
 
             RemoveXsiNilElementsInPlace(doc);
 
-            var writerSettings = new XmlWriterSettings
-            {
-                Encoding = encoding,
-                OmitXmlDeclaration = false,
-                Indent = false,
-                CloseOutput = false,
-
-                // Important: avoids writer-state failures if doc ends up being "fragment-ish"
-                ConformanceLevel = ConformanceLevel.Auto
-            };
+            XmlWriterSettings writerSettings = ReferenceEquals(encoding, Encoding.UTF8)
+                ? _utf8FilterWriter
+                : CreateFilterSettings(encoding);
 
             long outputStart = output.CanSeek ? output.Position : -1;
 
