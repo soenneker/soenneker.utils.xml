@@ -113,13 +113,25 @@ public static class XmlUtil
         encoding ??= Encoding.UTF8;
 
         using System.IO.MemoryStream output = memoryStreamUtil?.GetSync() ?? new System.IO.MemoryStream();
+        if (removeXsiNilElements && memoryStreamUtil is null && ReferenceEquals(encoding, Encoding.UTF8))
+        {
+            WriteSerialized(obj, output, encoding, writeXml, leaveOpen: true);
+            if (CanReuseUtf8(output))
+                return GetString(output, encoding);
+
+            output.Position = 0;
+            using var filtered = new System.IO.MemoryStream();
+            FilterXsiNilElements(output, filtered, encoding, leaveOpenDestination: true);
+            return GetString(filtered, encoding);
+        }
+
         SerializeWithWriter(obj, output, writeXml, encoding, removeXsiNilElements, leaveOpen: true, memoryStreamUtil);
         return GetString(output, encoding);
     }
 
     /// <summary>
     /// Writes XML using a caller-supplied writer (no-op if <paramref name="obj"/> is null).
-    /// Uses direct streaming when <paramref name="removeXsiNilElements"/> is false; otherwise uses a resilient XDocument filter pass.
+    /// Streams directly when <paramref name="removeXsiNilElements"/> is false. Otherwise filters nil elements, reusing plain UTF-8 output when possible.
     /// </summary>
     /// <remarks>The callback writes the complete root element, including namespaces, and must leave the writer open.
     /// Use a callback without reflection or dynamic code for Native AOT.</remarks>
@@ -153,7 +165,23 @@ public static class XmlUtil
         {
             using var temp = new System.IO.MemoryStream();
             WriteSerialized(obj, temp, encoding, writeXml, leaveOpen: true);
-            if (temp.CanSeek) temp.Position = 0;
+            temp.Position = 0;
+            if (ReferenceEquals(encoding, Encoding.UTF8) && destination.GetType() == typeof(System.IO.MemoryStream) &&
+                destination.Position == 0 && CanReuseUtf8(temp))
+            {
+                try
+                {
+                    temp.CopyTo(destination);
+                }
+                finally
+                {
+                    if (!leaveOpen)
+                        destination.Dispose();
+                }
+
+                return;
+            }
+
             FilterXsiNilElements(temp, destination, encoding, leaveOpenDestination: leaveOpen);
             return;
         }
@@ -178,11 +206,16 @@ public static class XmlUtil
         if (string.IsNullOrEmpty(str))
             return default;
 
-        // Trim UTF-8 BOM if present
-        if (str.Length > 0 && str[0] == '\uFEFF')
-            str = str.TrimStart('\uFEFF');
-
         using var sr = new StringReader(str);
+        // Consume leading BOMs without allocating a second copy of the document.
+        if (str[0] == '\uFEFF')
+        {
+            do
+            {
+                sr.Read();
+            } while (sr.Peek() == '\uFEFF');
+        }
+
         using var xr = XmlReader.Create(sr, _readerSettings);
 
         return readXml(xr);
@@ -238,6 +271,41 @@ public static class XmlUtil
         using var xw = XmlWriter.Create(destination, settings);
         writeXml(xw, obj);
         xw.Flush();
+    }
+
+    private static readonly SearchValues<byte> _textSpecial = SearchValues.Create("<>&\r\n"u8);
+    private static readonly SearchValues<byte> _tagSpecial = SearchValues.Create("> \t\r\n=!?:"u8);
+
+    // Only reuse plain writer output. Attributes (including nil), special markup and
+    // text that may need XML normalization still go through the document filter.
+    private static bool CanReuseUtf8(System.IO.MemoryStream stream)
+    {
+        ReadOnlySpan<byte> data = stream.GetBuffer().AsSpan(0, (int)stream.Length);
+        ReadOnlySpan<byte> header = "\uFEFF<?xml version=\"1.0\" encoding=\"utf-8\"?>"u8;
+        if (data.Length <= header.Length || !data.StartsWith(header))
+            return false;
+
+        data = data[header.Length..];
+        while (!data.IsEmpty)
+        {
+            int tag = data.IndexOfAny(_textSpecial);
+            if (tag < 0 || data[tag] != '<')
+                return false;
+
+            data = data[(tag + 1)..];
+            int end = data.IndexOfAny(_tagSpecial);
+            if (end <= 0)
+                return false;
+
+            if (data[end] == '>' && data[end - 1] != '/')
+                data = data[(end + 1)..];
+            else if (data[end..].StartsWith(" />"u8))
+                data = data[(end + 3)..];
+            else
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>
