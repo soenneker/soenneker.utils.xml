@@ -37,6 +37,22 @@ public class XmlUtilTests : HostedUnitTest
     }
 
     [Test]
+    [Arguments("a & b < c > d", "a &amp; b &lt; c &gt; d")]
+    [Arguments("&&<>", "&amp;&amp;&lt;&gt;")]
+    public void Escaped_text_preserves_writer_output(string value, string expected)
+    {
+        string? result = XmlUtil.SerializeWithWriter(value, static (writer, text) => writer.WriteElementString("Root", text));
+        result.Should().EndWith($"<Root>{expected}</Root>");
+    }
+
+    [Test]
+    public void Escaped_text_before_numeric_references_and_nil_elements_still_uses_the_filter()
+    {
+        const string raw = "<Root>&amp;&lt;&gt;&#65;<B nil='true'>omit</B></Root>";
+        XmlUtil.SerializeWithWriter(raw, static (writer, text) => writer.WriteRaw(text)).Should().EndWith("<Root>&amp;&lt;&gt;A</Root>");
+    }
+
+    [Test]
     public void Noncanonical_markup_and_nested_nil_attributes_still_use_the_filter()
     {
         const string raw = "<Root><A/><B nil='T'>omit</B><C>&#65;</C><D>raw > text</D></Root>";

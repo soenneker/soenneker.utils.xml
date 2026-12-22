@@ -289,6 +289,20 @@ public static class XmlUtil
         while (!data.IsEmpty)
         {
             int tag = data.IndexOfAny(_textSpecial);
+            // XmlWriter emits these same three escapes when the document is saved again.
+            if (tag >= 0 && data[tag] == '&')
+            {
+                ReadOnlySpan<byte> entity = data[tag..];
+                if (entity.StartsWith("&amp;"u8))
+                    data = entity[5..];
+                else if (entity.StartsWith("&lt;"u8) || entity.StartsWith("&gt;"u8))
+                    data = entity[4..];
+                else
+                    return false;
+
+                continue;
+            }
+
             if (tag < 0 || data[tag] != '<')
                 return false;
 
